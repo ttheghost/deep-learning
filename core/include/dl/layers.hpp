@@ -1,24 +1,7 @@
 /**
  * @file layers.hpp
- * @brief Parameterised layers shared across all models: Dense, Dropout.
- *
- * Dense weight initialization
- *
- *   He/Kaiming (default, pairs with ReLU):
- *     W ~ N(0, sqrt(2 / fan_in))
- *
- *   Xavier/Glorot (for Sigmoid/Tanh):
- *     W ~ U(-sqrt(6 / (fan_in + fan_out)), +sqrt(6 / (fan_in + fan_out)))
- *
- * Optimizer protocol
- *
- *   Dense accepts a const Optimizer<T>& prototype and clones it independently
- *   for the weight matrix W and the bias vector b.  Each clone starts with
- *   zeroed moment tensors, so they maintain independent per-parameter state.
- *
- *   Example:
- *     dl::Adam<float> adam(0.001f);
- *     model.add(std::make_unique<dl::Dense<float>>(784, 256, adam));
+ * @brief Parameterised and structural layers:
+ *        Dense, Dropout, Reshape, Flatten, Conv2D, MaxPool2D.
  */
 
 #pragma once
@@ -26,11 +9,14 @@
 #include "optimizers.hpp"
 #include "tensor.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <random>
+#include <vector>
 
 namespace dl {
+
   // Dense (Fully-connected)
   //
   // forward : y = W x + b         W:(out,in)  x:(in,1)  b:(out,1)
@@ -153,4 +139,294 @@ namespace dl {
       return grad * mask_;
     }
   };
+
+  // Reshape
+
+  template<typename T>
+    requires std::is_arithmetic_v<T>
+  class Reshape final : public Layer<T> {
+    std::vector<size_t> target_shape_;
+    std::vector<size_t> saved_input_shape_;
+
+  public:
+    explicit Reshape(std::vector<size_t> target_shape)
+      : target_shape_(std::move(target_shape)) {}
+
+    Tensor<T> forward(const Tensor<T> &input) override {
+      saved_input_shape_ = input.shape();
+      return input.reshape(target_shape_);
+    }
+
+    Tensor<T> backward(const Tensor<T> &grad_output) override {
+      return grad_output.reshape(saved_input_shape_);
+    }
+  };
+
+  // Flatten
+
+  template<typename T>
+    requires std::is_arithmetic_v<T>
+  class Flatten final : public Layer<T> {
+    std::vector<size_t> saved_input_shape_;
+
+  public:
+    Tensor<T> forward(const Tensor<T> &input) override {
+      saved_input_shape_ = input.shape();
+      return input.reshape({input.size(), 1});
+    }
+
+    Tensor<T> backward(const Tensor<T> &grad_output) override {
+      return grad_output.reshape(saved_input_shape_);
+    }
+  };
+
+  // Conv2D
+
+  template<typename T>
+    requires std::is_arithmetic_v<T>
+  class Conv2D final : public Layer<T> {
+    size_t in_channels_;
+    size_t out_channels_;
+    size_t kernel_size_;
+    size_t stride_;
+    size_t padding_;
+
+    Tensor<T> weights_; // (out_c, in_c, k, k)
+    Tensor<T> bias_;    // (out_c, 1, 1)
+
+    Tensor<T> saved_input_{{1}};
+    std::vector<size_t> saved_input_shape_;
+
+    std::unique_ptr<Optimizer<T>> opt_w_;
+    std::unique_ptr<Optimizer<T>> opt_b_;
+
+  public:
+    Conv2D(size_t in_channels,
+           size_t out_channels,
+           size_t kernel_size,
+           size_t stride,
+           size_t padding,
+           const Optimizer<T> &opt_proto,
+           bool he_init = true)
+      : in_channels_(in_channels),
+        out_channels_(out_channels),
+        kernel_size_(kernel_size),
+        stride_(stride),
+        padding_(padding),
+        weights_({out_channels, in_channels, kernel_size, kernel_size}),
+        bias_({out_channels, 1, 1}),
+        opt_w_(opt_proto.clone()),
+        opt_b_(opt_proto.clone()) {
+      bias_.fill(T{0});
+      std::mt19937 rng(std::random_device{}());
+      const size_t fan_in = in_channels * kernel_size * kernel_size;
+      const T std_dev = he_init ? std::sqrt(T{2} / static_cast<T>(fan_in))
+                                : std::sqrt(T{1} / static_cast<T>(fan_in));
+      std::normal_distribution<T> dist(T{0}, std_dev);
+      for (size_t i = 0; i < weights_.size(); ++i)
+        weights_.data()[i] = dist(rng);
+    }
+
+    Tensor<T> forward(const Tensor<T> &input) override {
+      saved_input_shape_ = input.shape();
+
+      // Ensure 3D input shape (in_channels, in_h, in_w)
+      Tensor<T> in_3d = input;
+      if (input.ndim() == 2 && input.shape()[1] == 1) {
+        // e.g. (C*H*W, 1) -> infer square H, W for in_channels_
+        const size_t spatial = input.shape()[0] / in_channels_;
+        const size_t side = static_cast<size_t>(std::sqrt(spatial));
+        in_3d = input.reshape({in_channels_, side, side});
+      } else if (input.ndim() != 3) {
+        throw std::invalid_argument("Conv2D expected 3D tensor (C, H, W)");
+      }
+
+      saved_input_ = in_3d;
+
+      const size_t in_h = in_3d.shape()[1];
+      const size_t in_w = in_3d.shape()[2];
+
+      const size_t out_h = (in_h - kernel_size_ + 2 * padding_) / stride_ + 1;
+      const size_t out_w = (in_w - kernel_size_ + 2 * padding_) / stride_ + 1;
+
+      Tensor<T> output({out_channels_, out_h, out_w});
+
+      const T *x_ptr = in_3d.data();
+      const T *w_ptr = weights_.data();
+      const T *b_ptr = bias_.data();
+      T *y_ptr = output.data();
+
+      for (size_t o = 0; o < out_channels_; ++o) {
+        const T b_val = b_ptr[o];
+        for (size_t r = 0; r < out_h; ++r) {
+          for (size_t c = 0; c < out_w; ++c) {
+            T sum = b_val;
+            for (size_t i = 0; i < in_channels_; ++i) {
+              for (size_t m = 0; m < kernel_size_; ++m) {
+                const int pr = static_cast<int>(r * stride_ + m) - static_cast<int>(padding_);
+                if (pr < 0 || pr >= static_cast<int>(in_h)) continue;
+
+                for (size_t n = 0; n < kernel_size_; ++n) {
+                  const int pc = static_cast<int>(c * stride_ + n) - static_cast<int>(padding_);
+                  if (pc < 0 || pc >= static_cast<int>(in_w)) continue;
+
+                  const size_t x_idx = i * (in_h * in_w) + static_cast<size_t>(pr) * in_w + static_cast<size_t>(pc);
+                  const size_t w_idx = o * (in_channels_ * kernel_size_ * kernel_size_)
+                                     + i * (kernel_size_ * kernel_size_)
+                                     + m * kernel_size_ + n;
+
+                  sum += x_ptr[x_idx] * w_ptr[w_idx];
+                }
+              }
+            }
+            y_ptr[o * (out_h * out_w) + r * out_w + c] = sum;
+          }
+        }
+      }
+
+      return output;
+    }
+
+    Tensor<T> backward(const Tensor<T> &grad_output) override {
+      const size_t in_h = saved_input_.shape()[1];
+      const size_t in_w = saved_input_.shape()[2];
+
+      const size_t out_h = grad_output.shape()[1];
+      const size_t out_w = grad_output.shape()[2];
+
+      Tensor<T> grad_w({out_channels_, in_channels_, kernel_size_, kernel_size_});
+      Tensor<T> grad_b({out_channels_, 1, 1});
+      Tensor<T> grad_x({in_channels_, in_h, in_w});
+
+      grad_w.fill(T{0});
+      grad_b.fill(T{0});
+      grad_x.fill(T{0});
+
+      const T *x_ptr = saved_input_.data();
+      const T *w_ptr = weights_.data();
+      const T *gy_ptr = grad_output.data();
+
+      T *gw_ptr = grad_w.data();
+      T *gb_ptr = grad_b.data();
+      T *gx_ptr = grad_x.data();
+
+      for (size_t o = 0; o < out_channels_; ++o) {
+        for (size_t r = 0; r < out_h; ++r) {
+          for (size_t c = 0; c < out_w; ++c) {
+            const T go = gy_ptr[o * (out_h * out_w) + r * out_w + c];
+            gb_ptr[o] += go;
+
+            for (size_t i = 0; i < in_channels_; ++i) {
+              for (size_t m = 0; m < kernel_size_; ++m) {
+                const int pr = static_cast<int>(r * stride_ + m) - static_cast<int>(padding_);
+                if (pr < 0 || pr >= static_cast<int>(in_h)) continue;
+
+                for (size_t n = 0; n < kernel_size_; ++n) {
+                  const int pc = static_cast<int>(c * stride_ + n) - static_cast<int>(padding_);
+                  if (pc < 0 || pc >= static_cast<int>(in_w)) continue;
+
+                  const size_t x_idx = i * (in_h * in_w) + static_cast<size_t>(pr) * in_w + static_cast<size_t>(pc);
+                  const size_t w_idx = o * (in_channels_ * kernel_size_ * kernel_size_)
+                                     + i * (kernel_size_ * kernel_size_)
+                                     + m * kernel_size_ + n;
+
+                  gw_ptr[w_idx] += go * x_ptr[x_idx];
+                  gx_ptr[x_idx] += go * w_ptr[w_idx];
+                }
+              }
+            }
+          }
+        }
+      }
+
+      opt_w_->step(weights_, grad_w);
+      opt_b_->step(bias_, grad_b);
+
+      if (saved_input_shape_.size() == 2) {
+        return grad_x.reshape(saved_input_shape_);
+      }
+      return grad_x;
+    }
+  };
+
+  // MaxPool2D
+
+  template<typename T>
+    requires std::is_arithmetic_v<T>
+  class MaxPool2D final : public Layer<T> {
+    size_t pool_size_;
+    size_t stride_;
+
+    std::vector<size_t> saved_input_shape_;
+    std::vector<size_t> max_indices_; // Stores linear input index for max element
+
+  public:
+    explicit MaxPool2D(size_t pool_size = 2, size_t stride = 2)
+      : pool_size_(pool_size), stride_(stride) {}
+
+    Tensor<T> forward(const Tensor<T> &input) override {
+      saved_input_shape_ = input.shape();
+
+      if (input.ndim() != 3) {
+        throw std::invalid_argument("MaxPool2D expected 3D tensor (C, H, W)");
+      }
+
+      const size_t channels = input.shape()[0];
+      const size_t in_h = input.shape()[1];
+      const size_t in_w = input.shape()[2];
+
+      const size_t out_h = (in_h - pool_size_) / stride_ + 1;
+      const size_t out_w = (in_w - pool_size_) / stride_ + 1;
+
+      Tensor<T> output({channels, out_h, out_w});
+      max_indices_.resize(channels * out_h * out_w);
+
+      const T *x_ptr = input.data();
+      T *y_ptr = output.data();
+
+      for (size_t c = 0; c < channels; ++c) {
+        for (size_t r = 0; r < out_h; ++r) {
+          for (size_t col = 0; col < out_w; ++col) {
+            T max_val = std::numeric_limits<T>::lowest();
+            size_t max_idx = 0;
+
+            for (size_t m = 0; m < pool_size_; ++m) {
+              for (size_t n = 0; n < pool_size_; ++n) {
+                const size_t pr = r * stride_ + m;
+                const size_t pc = col * stride_ + n;
+                const size_t in_idx = c * (in_h * in_w) + pr * in_w + pc;
+                const T val = x_ptr[in_idx];
+
+                if (val > max_val) {
+                  max_val = val;
+                  max_idx = in_idx;
+                }
+              }
+            }
+
+            const size_t out_idx = c * (out_h * out_w) + r * out_w + col;
+            y_ptr[out_idx] = max_val;
+            max_indices_[out_idx] = max_idx;
+          }
+        }
+      }
+
+      return output;
+    }
+
+    Tensor<T> backward(const Tensor<T> &grad_output) override {
+      Tensor<T> grad_input(saved_input_shape_);
+      grad_input.fill(T{0});
+
+      T *gx_ptr = grad_input.data();
+      const T *gy_ptr = grad_output.data();
+
+      for (size_t i = 0; i < max_indices_.size(); ++i) {
+        gx_ptr[max_indices_[i]] += gy_ptr[i];
+      }
+
+      return grad_input;
+    }
+  };
+
 } // namespace dl
