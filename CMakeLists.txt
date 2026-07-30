@@ -11,8 +11,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_subdirectory(core)
 
 if (DL_BUILD_MODELS)
-    add_subdirectory(models/ann)
     add_subdirectory(models/perceptron)
+    add_subdirectory(models/ann)
+    add_subdirectory(models/cnn)
 endif ()
 
 if (DL_BUILD_TESTS)
