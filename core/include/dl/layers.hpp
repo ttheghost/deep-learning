@@ -1,7 +1,7 @@
 /**
  * @file layers.hpp
  * @brief Parameterised and structural layers:
- *        Dense, Dropout, Reshape, Flatten, Conv2D, MaxPool2D, Embedding, RNNCell.
+ *        Dense, Dropout, Reshape, Flatten, Conv2D, MaxPool2D, Embedding, RNNCell, LSTMCell.
  */
 
 #pragma once
@@ -16,7 +16,6 @@
 #include <vector>
 
 namespace dl {
-
   // Dense (Fully-connected)
   //
   // forward : y = W x + b         W:(out,in)  x:(in,1)  b:(out,1)
@@ -537,6 +536,110 @@ namespace dl {
     void backward(const Tensor<T> &grad_h, Tensor<T> &grad_x, Tensor<T> &grad_h_prev) {
       // d/dz tanh(z) = 1 - tanh(z)^2
       Tensor<T> delta = grad_h * (T{1} - saved_h_ * saved_h_);
+
+      Tensor<T> grad_w_ih = Tensor<T>::outer(delta, saved_x_);
+      Tensor<T> grad_w_hh = Tensor<T>::outer(delta, saved_h_prev_);
+
+      grad_x = w_ih_.transpose().matmul(delta);
+      grad_h_prev = w_hh_.transpose().matmul(delta);
+
+      opt_w_ih_->step(w_ih_, grad_w_ih);
+      opt_w_hh_->step(w_hh_, grad_w_hh);
+      opt_b_->step(bias_, delta);
+    }
+
+    [[nodiscard]] size_t in_dim() const { return in_dim_; }
+    [[nodiscard]] size_t hidden_dim() const { return hidden_dim_; }
+  };
+
+  // LSTMCell
+
+  template<typename T>
+    requires std::is_arithmetic_v<T>
+  class LSTMCell final {
+    size_t in_dim_;
+    size_t hidden_dim_;
+
+    Tensor<T> w_ih_; // (4 * hidden_dim, in_dim)
+    Tensor<T> w_hh_; // (4 * hidden_dim, hidden_dim)
+    Tensor<T> bias_; // (4 * hidden_dim, 1)
+
+    Tensor<T> saved_x_{{1}};
+    Tensor<T> saved_h_prev_{{1}};
+    Tensor<T> saved_c_prev_{{1}};
+
+    Tensor<T> saved_f_{{1}};
+    Tensor<T> saved_i_{{1}};
+    Tensor<T> saved_g_{{1}};
+    Tensor<T> saved_o_{{1}};
+    Tensor<T> saved_c_{{1}};
+    Tensor<T> saved_tanh_c_{{1}};
+
+    std::unique_ptr<Optimizer<T> > opt_w_ih_;
+    std::unique_ptr<Optimizer<T> > opt_w_hh_;
+    std::unique_ptr<Optimizer<T> > opt_b_;
+
+    static Tensor<T> sigmoid(const Tensor<T> &t) {
+      return T{1} / (T{1} + (-t).exp());
+    }
+
+  public:
+    LSTMCell(size_t in_dim, size_t hidden_dim, const Optimizer<T> &opt_proto)
+      : in_dim_(in_dim),
+        hidden_dim_(hidden_dim),
+        w_ih_({4 * hidden_dim, in_dim}),
+        w_hh_({4 * hidden_dim, hidden_dim}),
+        bias_({4 * hidden_dim, 1}),
+        opt_w_ih_(opt_proto.clone()),
+        opt_w_hh_(opt_proto.clone()),
+        opt_b_(opt_proto.clone()) {
+      bias_.fill(T{0});
+      std::mt19937 rng(std::random_device{}());
+      const T std_dev = std::sqrt(T{1} / static_cast<T>(hidden_dim));
+      std::normal_distribution<T> dist(T{0}, std_dev);
+
+      for (size_t i = 0; i < w_ih_.size(); ++i) w_ih_.data()[i] = dist(rng);
+      for (size_t i = 0; i < w_hh_.size(); ++i) w_hh_.data()[i] = dist(rng);
+    }
+
+    void forward(const Tensor<T> &x, const Tensor<T> &h_prev, const Tensor<T> &c_prev,
+                 Tensor<T> &h_out, Tensor<T> &c_out) {
+      saved_x_ = x;
+      saved_h_prev_ = h_prev;
+      saved_c_prev_ = c_prev;
+
+      Tensor<T> z = w_ih_.matmul(x) + w_hh_.matmul(h_prev) + bias_;
+
+      saved_f_ = sigmoid(z.slice(0, 0 * hidden_dim_, 1 * hidden_dim_));
+      saved_i_ = sigmoid(z.slice(0, 1 * hidden_dim_, 2 * hidden_dim_));
+      saved_g_ = z.slice(0, 2 * hidden_dim_, 3 * hidden_dim_).tanh();
+      saved_o_ = sigmoid(z.slice(0, 3 * hidden_dim_, 4 * hidden_dim_));
+
+      saved_c_ = saved_f_ * saved_c_prev_ + saved_i_ * saved_g_;
+      saved_tanh_c_ = saved_c_.tanh();
+
+      h_out = saved_o_ * saved_tanh_c_;
+      c_out = saved_c_;
+    }
+
+    void backward(const Tensor<T> &grad_h, const Tensor<T> &grad_c,
+                  Tensor<T> &grad_x, Tensor<T> &grad_h_prev, Tensor<T> &grad_c_prev) {
+      Tensor<T> do_gate = (grad_h * saved_tanh_c_) * saved_o_ * (T{1} - saved_o_);
+      Tensor<T> dc_total = grad_c + (grad_h * saved_o_) * (T{1} - saved_tanh_c_ * saved_tanh_c_);
+
+      grad_c_prev = dc_total * saved_f_;
+
+      Tensor<T> df_gate = (dc_total * saved_c_prev_) * saved_f_ * (T{1} - saved_f_);
+      Tensor<T> di_gate = (dc_total * saved_g_) * saved_i_ * (T{1} - saved_i_);
+      Tensor<T> dg_gate = (dc_total * saved_i_) * (T{1} - saved_g_ * saved_g_);
+
+      Tensor<T> delta({4 * hidden_dim_, 1});
+      T *d_ptr = delta.data();
+
+      std::copy_n(df_gate.data(), hidden_dim_, d_ptr + 0 * hidden_dim_);
+      std::copy_n(di_gate.data(), hidden_dim_, d_ptr + 1 * hidden_dim_);
+      std::copy_n(dg_gate.data(), hidden_dim_, d_ptr + 2 * hidden_dim_);
+      std::copy_n(do_gate.data(), hidden_dim_, d_ptr + 3 * hidden_dim_);
 
       Tensor<T> grad_w_ih = Tensor<T>::outer(delta, saved_x_);
       Tensor<T> grad_w_hh = Tensor<T>::outer(delta, saved_h_prev_);
