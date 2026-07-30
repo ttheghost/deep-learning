@@ -14,6 +14,7 @@ if (DL_BUILD_MODELS)
     add_subdirectory(models/perceptron)
     add_subdirectory(models/ann)
     add_subdirectory(models/cnn)
+    add_subdirectory(models/rnn)
 endif ()
 
 if (DL_BUILD_TESTS)
