@@ -31,8 +31,7 @@
 #include "tensor.hpp"
 
 namespace dl {
-
-  // ── ReLU ──────────────────────────────────────────────────────────────────
+  // ReLU
   // forward : y  = max(0, x)
   // backward: g_x = g_y * (x > 0)
 
@@ -42,15 +41,15 @@ namespace dl {
     Tensor<T> saved_input_{{1}};
 
   public:
-    Tensor<T> forward(const Tensor<T>& input) override {
-      saved_input_ = input;         // shares underlying buffer — safe (read-only in bwd)
+    Tensor<T> forward(const Tensor<T> &input) override {
+      saved_input_ = input;
       Tensor<T> result(input.shape());
       for (size_t i = 0; i < input.size(); ++i)
         result.data()[i] = std::max(T{0}, input[i]);
       return result;
     }
 
-    Tensor<T> backward(const Tensor<T>& grad) override {
+    Tensor<T> backward(const Tensor<T> &grad) override {
       Tensor<T> result(grad.shape());
       for (size_t i = 0; i < grad.size(); ++i)
         result.data()[i] = (saved_input_[i] > T{0}) ? grad[i] : T{0};
@@ -58,7 +57,7 @@ namespace dl {
     }
   };
 
-  // ── Sigmoid ───────────────────────────────────────────────────────────────
+  // Sigmoid
   // forward : s  = 1 / (1 + exp(-x))
   // backward: g_x = g_y * s*(1-s)
 
@@ -68,17 +67,17 @@ namespace dl {
     Tensor<T> saved_output_{{1}};
 
   public:
-    Tensor<T> forward(const Tensor<T>& input) override {
+    Tensor<T> forward(const Tensor<T> &input) override {
       saved_output_ = T{1} / (T{1} + (-input).exp());
       return saved_output_;
     }
 
-    Tensor<T> backward(const Tensor<T>& grad) override {
+    Tensor<T> backward(const Tensor<T> &grad) override {
       return grad * saved_output_ * (T{1} - saved_output_);
     }
   };
 
-  // ── Tanh ──────────────────────────────────────────────────────────────────
+  // Tanh
   // forward : t  = tanh(x)
   // backward: g_x = g_y * (1 - t^2)
 
@@ -88,18 +87,18 @@ namespace dl {
     Tensor<T> saved_output_{{1}};
 
   public:
-    Tensor<T> forward(const Tensor<T>& input) override {
+    Tensor<T> forward(const Tensor<T> &input) override {
       saved_output_ = input.tanh();
       return saved_output_;
     }
 
-    Tensor<T> backward(const Tensor<T>& grad) override {
+    Tensor<T> backward(const Tensor<T> &grad) override {
       // d/dx tanh(x) = 1 - tanh²(x)
       return grad * (T{1} - saved_output_ * saved_output_);
     }
   };
 
-  // ── Softmax ───────────────────────────────────────────────────────────────
+  // Softmax
   // forward : s_i = exp(x_i - max(x)) / Σ exp(x_j - max(x))  [numerically stable]
   // backward: pass-through (designed for CE+Softmax combined gradient use)
   //           see file-level docstring for full derivation.
@@ -110,11 +109,10 @@ namespace dl {
     Tensor<T> saved_output_{{1}};
 
   public:
-    Tensor<T> forward(const Tensor<T>& input) override {
-      // Subtract max for numerical stability (same result, avoids overflow)
+    Tensor<T> forward(const Tensor<T> &input) override {
       Tensor<T> shifted = input - input.max();
-      Tensor<T> exps    = shifted.exp();
-      saved_output_     = exps / exps.sum();
+      Tensor<T> exps = shifted.exp();
+      saved_output_ = exps / exps.sum();
       return saved_output_;
     }
 
@@ -123,9 +121,8 @@ namespace dl {
      * The caller must pass  (pred - y_onehot)  as grad_output,
      * which IS the combined ∂L/∂z already computed analytically.
      */
-    Tensor<T> backward(const Tensor<T>& grad_output) override {
+    Tensor<T> backward(const Tensor<T> &grad_output) override {
       return grad_output;
     }
   };
-
 } // namespace dl

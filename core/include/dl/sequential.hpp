@@ -21,7 +21,7 @@ namespace dl {
       return x;
     }
 
-    Tensor<T> backward(const Tensor<T>& grad) {
+    Tensor<T> backward(const Tensor<T> &grad) {
       Tensor<T> g = grad;
       for (auto it = layers_.rbegin(); it != layers_.rend(); ++it)
         g = (*it)->backward(g);
@@ -30,7 +30,7 @@ namespace dl {
 
     /** Propagate training/inference mode to every layer. */
     void set_training(bool training) {
-      for (auto& l : layers_) l->set_training(training);
+      for (auto &l: layers_) l->set_training(training);
     }
   };
 }
