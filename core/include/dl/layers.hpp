@@ -779,7 +779,7 @@ namespace dl {
     [[nodiscard]] size_t hidden_dim() const { return hidden_dim_; }
   };
 
-  // ── PositionalEncoding ─────────────────────────────────────────────────────
+  // PositionalEncoding
 
   template<typename T>
     requires std::is_arithmetic_v<T>
@@ -914,8 +914,7 @@ namespace dl {
 
       // dL/dO_ctx = W_o^T * grad_y
       Tensor<T> grad_ctx = w_o_.transpose().matmul(grad_y);
-      Tensor<T> grad_w_o = Tensor<T>::outer(grad_y.reshape({grad_y.size(), 1}),
-                                            saved_ctx_.reshape({saved_ctx_.size(), 1})).reshape(w_o_.shape());
+      Tensor<T> grad_w_o = grad_y.matmul(saved_ctx_.transpose());
 
       // dL/dV = grad_ctx * A -> (d_model, L_k)
       Tensor<T> grad_v = grad_ctx.matmul(saved_attn_);
