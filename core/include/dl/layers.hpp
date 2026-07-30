@@ -655,4 +655,114 @@ namespace dl {
     [[nodiscard]] size_t in_dim() const { return in_dim_; }
     [[nodiscard]] size_t hidden_dim() const { return hidden_dim_; }
   };
+
+  // GRUCell
+
+  template<typename T>
+    requires std::is_arithmetic_v<T>
+  class GRUCell final {
+    size_t in_dim_;
+    size_t hidden_dim_;
+
+    Tensor<T> w_ir_; // (hidden_dim, in_dim)
+    Tensor<T> w_hr_; // (hidden_dim, hidden_dim)
+    Tensor<T> b_r_;  // (hidden_dim, 1)
+
+    Tensor<T> w_iz_; // (hidden_dim, in_dim)
+    Tensor<T> w_hz_; // (hidden_dim, hidden_dim)
+    Tensor<T> b_z_;  // (hidden_dim, 1)
+
+    Tensor<T> w_in_; // (hidden_dim, in_dim)
+    Tensor<T> w_hn_; // (hidden_dim, hidden_dim)
+    Tensor<T> b_in_; // (hidden_dim, 1)
+    Tensor<T> b_hn_; // (hidden_dim, 1)
+
+    Tensor<T> saved_x_{{1}};
+    Tensor<T> saved_h_prev_{{1}};
+    Tensor<T> saved_r_{{1}};
+    Tensor<T> saved_z_{{1}};
+    Tensor<T> saved_n_{{1}};
+
+    std::unique_ptr<Optimizer<T>> opt_w_ir_, opt_w_hr_, opt_b_r_;
+    std::unique_ptr<Optimizer<T>> opt_w_iz_, opt_w_hz_, opt_b_z_;
+    std::unique_ptr<Optimizer<T>> opt_w_in_, opt_w_hn_, opt_b_in_, opt_b_hn_;
+
+    static Tensor<T> sigmoid(const Tensor<T> &t) {
+      return T{1} / (T{1} + (-t).exp());
+    }
+
+  public:
+    GRUCell(size_t in_dim, size_t hidden_dim, const Optimizer<T> &opt_proto)
+      : in_dim_(in_dim),
+        hidden_dim_(hidden_dim),
+        w_ir_({hidden_dim, in_dim}), w_hr_({hidden_dim, hidden_dim}), b_r_({hidden_dim, 1}),
+        w_iz_({hidden_dim, in_dim}), w_hz_({hidden_dim, hidden_dim}), b_z_({hidden_dim, 1}),
+        w_in_({hidden_dim, in_dim}), w_hn_({hidden_dim, hidden_dim}), b_in_({hidden_dim, 1}), b_hn_({hidden_dim, 1}),
+        opt_w_ir_(opt_proto.clone()), opt_w_hr_(opt_proto.clone()), opt_b_r_(opt_proto.clone()),
+        opt_w_iz_(opt_proto.clone()), opt_w_hz_(opt_proto.clone()), opt_b_z_(opt_proto.clone()),
+        opt_w_in_(opt_proto.clone()), opt_w_hn_(opt_proto.clone()), opt_b_in_(opt_proto.clone()), opt_b_hn_(opt_proto.clone()) {
+      b_r_.fill(T{0}); b_z_.fill(T{0}); b_in_.fill(T{0}); b_hn_.fill(T{0});
+      std::mt19937 rng(std::random_device{}());
+      const T std_dev = std::sqrt(T{1} / static_cast<T>(hidden_dim));
+      std::normal_distribution<T> dist(T{0}, std_dev);
+
+      for (size_t i = 0; i < w_ir_.size(); ++i) {
+        w_ir_.data()[i] = dist(rng); w_iz_.data()[i] = dist(rng); w_in_.data()[i] = dist(rng);
+      }
+      for (size_t i = 0; i < w_hr_.size(); ++i) {
+        w_hr_.data()[i] = dist(rng); w_hz_.data()[i] = dist(rng); w_hn_.data()[i] = dist(rng);
+      }
+    }
+
+    Tensor<T> forward(const Tensor<T> &x, const Tensor<T> &h_prev) {
+      saved_x_ = x;
+      saved_h_prev_ = h_prev;
+
+      saved_r_ = sigmoid(w_ir_.matmul(x) + w_hr_.matmul(h_prev) + b_r_);
+      saved_z_ = sigmoid(w_iz_.matmul(x) + w_hz_.matmul(h_prev) + b_z_);
+
+      Tensor<T> linear_hn = w_hn_.matmul(h_prev) + b_hn_;
+      saved_n_ = (w_in_.matmul(x) + b_in_ + saved_r_ * linear_hn).tanh();
+
+      return (T{1} - saved_z_) * saved_n_ + saved_z_ * saved_h_prev_;
+    }
+
+    void backward(const Tensor<T> &grad_h, Tensor<T> &grad_x, Tensor<T> &grad_h_prev) {
+      Tensor<T> dn = grad_h * (T{1} - saved_z_);
+      Tensor<T> dz = (grad_h * (saved_h_prev_ - saved_n_)) * saved_z_ * (T{1} - saved_z_);
+      Tensor<T> delta_n = dn * (T{1} - saved_n_ * saved_n_);
+
+      Tensor<T> linear_hn = w_hn_.matmul(saved_h_prev_) + b_hn_;
+      Tensor<T> delta_r = (delta_n * linear_hn) * saved_r_ * (T{1} - saved_r_);
+
+      Tensor<T> grad_w_in = Tensor<T>::outer(delta_n, saved_x_);
+      Tensor<T> grad_w_hn = Tensor<T>::outer(delta_n * saved_r_, saved_h_prev_);
+      Tensor<T> grad_b_in = delta_n;
+      Tensor<T> grad_b_hn = delta_n * saved_r_;
+
+      Tensor<T> grad_w_iz = Tensor<T>::outer(dz, saved_x_);
+      Tensor<T> grad_w_hz = Tensor<T>::outer(dz, saved_h_prev_);
+      Tensor<T> grad_b_z = dz;
+
+      Tensor<T> grad_w_ir = Tensor<T>::outer(delta_r, saved_x_);
+      Tensor<T> grad_w_hr = Tensor<T>::outer(delta_r, saved_h_prev_);
+      Tensor<T> grad_b_r = delta_r;
+
+      grad_x = w_in_.transpose().matmul(delta_n) + w_iz_.transpose().matmul(dz) + w_ir_.transpose().matmul(delta_r);
+
+      grad_h_prev = grad_h * saved_z_
+                  + w_hn_.transpose().matmul(delta_n * saved_r_)
+                  + w_hz_.transpose().matmul(dz)
+                  + w_hr_.transpose().matmul(delta_r);
+
+      opt_w_ir_->step(w_ir_, grad_w_ir); opt_w_hr_->step(w_hr_, grad_w_hr); opt_b_r_->step(b_r_, grad_b_r);
+      opt_w_iz_->step(w_iz_, grad_w_iz); opt_w_hz_->step(w_hz_, grad_w_hz); opt_b_z_->step(b_z_, grad_b_z);
+      opt_w_in_->step(w_in_, grad_w_in); opt_w_hn_->step(w_hn_, grad_w_hn);
+      opt_b_in_->step(b_in_, grad_b_in); opt_b_hn_->step(b_hn_, grad_b_hn);
+    }
+
+    [[nodiscard]] size_t in_dim() const { return in_dim_; }
+    [[nodiscard]] size_t hidden_dim() const { return hidden_dim_; }
+  };
+
 } // namespace dl
