@@ -20,7 +20,6 @@
 #include <iomanip>
 #include <iostream>
 #include <map>
-#include <numeric>
 #include <random>
 #include <ranges>
 #include <sstream>
@@ -143,6 +142,11 @@ int main() {
         auto en_tokens = tokenize(en_text);
         auto fr_tokens = tokenize(fr_text);
 
+        // Build target sequence ending with <EOS>
+        std::vector<size_t> target_ids;
+        for (const auto &w : fr_tokens) target_ids.push_back(fr_vocab.get_id(w));
+        target_ids.push_back(EOS_ID);
+
         // Encoder Forward
         dl::Tensor<float> h_enc({hidden_dim, 1});
         h_enc.fill(0.f);
@@ -157,9 +161,7 @@ int main() {
         dl::Tensor<float> h_dec = h_enc;
         size_t input_token = SOS_ID;
 
-        for (const auto &w : fr_tokens) {
-          size_t target_id = fr_vocab.get_id(w);
-
+        for (size_t target_id : target_ids) {
           auto x = dec_embed.forward(input_token);
           h_dec = dec_cell.forward(x, h_dec);
 
@@ -249,8 +251,7 @@ int main() {
     }
 
     std::cout << "\nDone.\n";
-  }
-  catch (const std::exception &e) {
+  } catch (const std::exception &e) {
     std::cerr << "Error: " << e.what() << "\n";
     return 1;
   }
