@@ -1,7 +1,7 @@
 /**
  * @file layers.hpp
  * @brief Parameterised and structural layers:
- *        Dense, Dropout, Reshape, Flatten, Conv2D, MaxPool2D.
+ *        Dense, Dropout, Reshape, Flatten, Conv2D, MaxPool2D, Embedding, RNNCell.
  */
 
 #pragma once
@@ -150,7 +150,8 @@ namespace dl {
 
   public:
     explicit Reshape(std::vector<size_t> target_shape)
-      : target_shape_(std::move(target_shape)) {}
+      : target_shape_(std::move(target_shape)) {
+    }
 
     Tensor<T> forward(const Tensor<T> &input) override {
       saved_input_shape_ = input.shape();
@@ -192,13 +193,13 @@ namespace dl {
     size_t padding_;
 
     Tensor<T> weights_; // (out_c, in_c, k, k)
-    Tensor<T> bias_;    // (out_c, 1, 1)
+    Tensor<T> bias_; // (out_c, 1, 1)
 
     Tensor<T> saved_input_{{1}};
     std::vector<size_t> saved_input_shape_;
 
-    std::unique_ptr<Optimizer<T>> opt_w_;
-    std::unique_ptr<Optimizer<T>> opt_b_;
+    std::unique_ptr<Optimizer<T> > opt_w_;
+    std::unique_ptr<Optimizer<T> > opt_b_;
 
   public:
     Conv2D(size_t in_channels,
@@ -220,8 +221,9 @@ namespace dl {
       bias_.fill(T{0});
       std::mt19937 rng(std::random_device{}());
       const size_t fan_in = in_channels * kernel_size * kernel_size;
-      const T std_dev = he_init ? std::sqrt(T{2} / static_cast<T>(fan_in))
-                                : std::sqrt(T{1} / static_cast<T>(fan_in));
+      const T std_dev = he_init
+                          ? std::sqrt(T{2} / static_cast<T>(fan_in))
+                          : std::sqrt(T{1} / static_cast<T>(fan_in));
       std::normal_distribution<T> dist(T{0}, std_dev);
       for (size_t i = 0; i < weights_.size(); ++i)
         weights_.data()[i] = dist(rng);
@@ -272,8 +274,8 @@ namespace dl {
 
                   const size_t x_idx = i * (in_h * in_w) + static_cast<size_t>(pr) * in_w + static_cast<size_t>(pc);
                   const size_t w_idx = o * (in_channels_ * kernel_size_ * kernel_size_)
-                                     + i * (kernel_size_ * kernel_size_)
-                                     + m * kernel_size_ + n;
+                                       + i * (kernel_size_ * kernel_size_)
+                                       + m * kernel_size_ + n;
 
                   sum += x_ptr[x_idx] * w_ptr[w_idx];
                 }
@@ -327,8 +329,8 @@ namespace dl {
 
                   const size_t x_idx = i * (in_h * in_w) + static_cast<size_t>(pr) * in_w + static_cast<size_t>(pc);
                   const size_t w_idx = o * (in_channels_ * kernel_size_ * kernel_size_)
-                                     + i * (kernel_size_ * kernel_size_)
-                                     + m * kernel_size_ + n;
+                                       + i * (kernel_size_ * kernel_size_)
+                                       + m * kernel_size_ + n;
 
                   gw_ptr[w_idx] += go * x_ptr[x_idx];
                   gx_ptr[x_idx] += go * w_ptr[w_idx];
@@ -362,7 +364,8 @@ namespace dl {
 
   public:
     explicit MaxPool2D(size_t pool_size = 2, size_t stride = 2)
-      : pool_size_(pool_size), stride_(stride) {}
+      : pool_size_(pool_size), stride_(stride) {
+    }
 
     Tensor<T> forward(const Tensor<T> &input) override {
       saved_input_shape_ = input.shape();
@@ -429,4 +432,124 @@ namespace dl {
     }
   };
 
+  // Embedding
+
+  template<typename T>
+    requires std::is_arithmetic_v<T>
+  class Embedding final {
+    size_t vocab_size_;
+    size_t embed_dim_;
+    Tensor<T> weights_; // (vocab_size, embed_dim)
+    std::unique_ptr<Optimizer<T> > opt_;
+    size_t saved_token_id_ = 0;
+
+  public:
+    Embedding(size_t vocab_size, size_t embed_dim, const Optimizer<T> &opt_proto)
+      : vocab_size_(vocab_size),
+        embed_dim_(embed_dim),
+        weights_({vocab_size, embed_dim}),
+        opt_(opt_proto.clone()) {
+      std::mt19937 rng(std::random_device{}());
+      const T std_dev = std::sqrt(T{1} / static_cast<T>(embed_dim));
+      std::normal_distribution<T> dist(T{0}, std_dev);
+      for (size_t i = 0; i < weights_.size(); ++i)
+        weights_.data()[i] = dist(rng);
+    }
+
+    Tensor<T> forward(size_t token_id) {
+      if (token_id >= vocab_size_) {
+        throw std::out_of_range("Embedding token_id out of range");
+      }
+      saved_token_id_ = token_id;
+
+      Tensor<T> embed({embed_dim_, 1});
+      const T *w_ptr = weights_.data() + token_id * embed_dim_;
+      T *out_ptr = embed.data();
+      std::copy_n(w_ptr, embed_dim_, out_ptr);
+      return embed;
+    }
+
+    void backward(const Tensor<T> &grad_output) {
+      Tensor<T> grad_w({vocab_size_, embed_dim_});
+      grad_w.fill(T{0});
+
+      T *gw_ptr = grad_w.data() + saved_token_id_ * embed_dim_;
+      const T *go_ptr = grad_output.data();
+      std::copy_n(go_ptr, embed_dim_, gw_ptr);
+
+      opt_->step(weights_, grad_w);
+    }
+
+    [[nodiscard]] size_t vocab_size() const { return vocab_size_; }
+    [[nodiscard]] size_t embed_dim() const { return embed_dim_; }
+  };
+
+  // RNNCell
+
+  template<typename T>
+    requires std::is_arithmetic_v<T>
+  class RNNCell final {
+    size_t in_dim_;
+    size_t hidden_dim_;
+
+    Tensor<T> w_ih_; // (hidden_dim, in_dim)
+    Tensor<T> w_hh_; // (hidden_dim, hidden_dim)
+    Tensor<T> bias_; // (hidden_dim, 1)
+
+    Tensor<T> saved_x_{{1}};
+    Tensor<T> saved_h_prev_{{1}};
+    Tensor<T> saved_h_{{1}};
+
+    std::unique_ptr<Optimizer<T> > opt_w_ih_;
+    std::unique_ptr<Optimizer<T> > opt_w_hh_;
+    std::unique_ptr<Optimizer<T> > opt_b_;
+
+  public:
+    RNNCell(size_t in_dim, size_t hidden_dim, const Optimizer<T> &opt_proto)
+      : in_dim_(in_dim),
+        hidden_dim_(hidden_dim),
+        w_ih_({hidden_dim, in_dim}),
+        w_hh_({hidden_dim, hidden_dim}),
+        bias_({hidden_dim, 1}),
+        opt_w_ih_(opt_proto.clone()),
+        opt_w_hh_(opt_proto.clone()),
+        opt_b_(opt_proto.clone()) {
+      bias_.fill(T{0});
+      std::mt19937 rng(std::random_device{}());
+
+      const T std_dev = std::sqrt(T{1} / static_cast<T>(hidden_dim));
+      std::normal_distribution<T> dist(T{0}, std_dev);
+
+      for (size_t i = 0; i < w_ih_.size(); ++i) w_ih_.data()[i] = dist(rng);
+      for (size_t i = 0; i < w_hh_.size(); ++i) w_hh_.data()[i] = dist(rng);
+    }
+
+    Tensor<T> forward(const Tensor<T> &x, const Tensor<T> &h_prev) {
+      saved_x_ = x;
+      saved_h_prev_ = h_prev;
+
+      // h_t = tanh(W_ih * x + W_hh * h_prev + b)
+      Tensor<T> z = w_ih_.matmul(x) + w_hh_.matmul(h_prev) + bias_;
+      saved_h_ = z.tanh();
+      return saved_h_;
+    }
+
+    void backward(const Tensor<T> &grad_h, Tensor<T> &grad_x, Tensor<T> &grad_h_prev) {
+      // d/dz tanh(z) = 1 - tanh(z)^2
+      Tensor<T> delta = grad_h * (T{1} - saved_h_ * saved_h_);
+
+      Tensor<T> grad_w_ih = Tensor<T>::outer(delta, saved_x_);
+      Tensor<T> grad_w_hh = Tensor<T>::outer(delta, saved_h_prev_);
+
+      grad_x = w_ih_.transpose().matmul(delta);
+      grad_h_prev = w_hh_.transpose().matmul(delta);
+
+      opt_w_ih_->step(w_ih_, grad_w_ih);
+      opt_w_hh_->step(w_hh_, grad_w_hh);
+      opt_b_->step(bias_, delta);
+    }
+
+    [[nodiscard]] size_t in_dim() const { return in_dim_; }
+    [[nodiscard]] size_t hidden_dim() const { return hidden_dim_; }
+  };
 } // namespace dl
