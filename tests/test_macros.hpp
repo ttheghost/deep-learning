@@ -33,3 +33,7 @@
       return 1;                                                                               \
     }                                                                                         \
   } while (false)
+
+// CREATE KEYSPACE bookstore WITH replacation = {...};
+
+// CREATE TABLE

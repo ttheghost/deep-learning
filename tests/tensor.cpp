@@ -126,6 +126,13 @@ int test_matmul() {
   return 0;
 }
 
+int test_broadcasting() {
+  dl::Tensor<int> a({2, 3});
+  dl::Tensor<int> b({2, 1});
+  dl::Tensor<int> c = a + b;
+  return 0;
+}
+
 int main() {
   struct TestCase {
     std::string name;
@@ -140,6 +147,7 @@ int main() {
   tests.push_back({"reassignment_and_resize", test_reassignment_and_resize});
   tests.push_back({"large_allocation_no_crash", test_large_allocation_no_crash});
   tests.push_back({"matrix_multiplication", test_matmul});
+  tests.push_back({"broadcasting", test_broadcasting});
 
   int passed = 0;
   int failed = 0;
