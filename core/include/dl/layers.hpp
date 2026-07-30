@@ -1,7 +1,7 @@
 /**
  * @file layers.hpp
  * @brief Parameterised and structural layers:
- *        Dense, Dropout, Reshape, Flatten, Conv2D, MaxPool2D, Embedding, RNNCell, LSTMCell.
+ *        Dense, Dropout, Reshape, Flatten, Conv2D, MaxPool2D, Embedding, RNNCell, LSTMCell, GRUCell, PositionalEncoding, SingleHeadAttention.
  */
 
 #pragma once
@@ -666,11 +666,11 @@ namespace dl {
 
     Tensor<T> w_ir_; // (hidden_dim, in_dim)
     Tensor<T> w_hr_; // (hidden_dim, hidden_dim)
-    Tensor<T> b_r_;  // (hidden_dim, 1)
+    Tensor<T> b_r_; // (hidden_dim, 1)
 
     Tensor<T> w_iz_; // (hidden_dim, in_dim)
     Tensor<T> w_hz_; // (hidden_dim, hidden_dim)
-    Tensor<T> b_z_;  // (hidden_dim, 1)
+    Tensor<T> b_z_; // (hidden_dim, 1)
 
     Tensor<T> w_in_; // (hidden_dim, in_dim)
     Tensor<T> w_hn_; // (hidden_dim, hidden_dim)
@@ -683,9 +683,9 @@ namespace dl {
     Tensor<T> saved_z_{{1}};
     Tensor<T> saved_n_{{1}};
 
-    std::unique_ptr<Optimizer<T>> opt_w_ir_, opt_w_hr_, opt_b_r_;
-    std::unique_ptr<Optimizer<T>> opt_w_iz_, opt_w_hz_, opt_b_z_;
-    std::unique_ptr<Optimizer<T>> opt_w_in_, opt_w_hn_, opt_b_in_, opt_b_hn_;
+    std::unique_ptr<Optimizer<T> > opt_w_ir_, opt_w_hr_, opt_b_r_;
+    std::unique_ptr<Optimizer<T> > opt_w_iz_, opt_w_hz_, opt_b_z_;
+    std::unique_ptr<Optimizer<T> > opt_w_in_, opt_w_hn_, opt_b_in_, opt_b_hn_;
 
     static Tensor<T> sigmoid(const Tensor<T> &t) {
       return T{1} / (T{1} + (-t).exp());
@@ -700,17 +700,25 @@ namespace dl {
         w_in_({hidden_dim, in_dim}), w_hn_({hidden_dim, hidden_dim}), b_in_({hidden_dim, 1}), b_hn_({hidden_dim, 1}),
         opt_w_ir_(opt_proto.clone()), opt_w_hr_(opt_proto.clone()), opt_b_r_(opt_proto.clone()),
         opt_w_iz_(opt_proto.clone()), opt_w_hz_(opt_proto.clone()), opt_b_z_(opt_proto.clone()),
-        opt_w_in_(opt_proto.clone()), opt_w_hn_(opt_proto.clone()), opt_b_in_(opt_proto.clone()), opt_b_hn_(opt_proto.clone()) {
-      b_r_.fill(T{0}); b_z_.fill(T{0}); b_in_.fill(T{0}); b_hn_.fill(T{0});
+        opt_w_in_(opt_proto.clone()), opt_w_hn_(opt_proto.clone()), opt_b_in_(opt_proto.clone()),
+        opt_b_hn_(opt_proto.clone()) {
+      b_r_.fill(T{0});
+      b_z_.fill(T{0});
+      b_in_.fill(T{0});
+      b_hn_.fill(T{0});
       std::mt19937 rng(std::random_device{}());
       const T std_dev = std::sqrt(T{1} / static_cast<T>(hidden_dim));
       std::normal_distribution<T> dist(T{0}, std_dev);
 
       for (size_t i = 0; i < w_ir_.size(); ++i) {
-        w_ir_.data()[i] = dist(rng); w_iz_.data()[i] = dist(rng); w_in_.data()[i] = dist(rng);
+        w_ir_.data()[i] = dist(rng);
+        w_iz_.data()[i] = dist(rng);
+        w_in_.data()[i] = dist(rng);
       }
       for (size_t i = 0; i < w_hr_.size(); ++i) {
-        w_hr_.data()[i] = dist(rng); w_hz_.data()[i] = dist(rng); w_hn_.data()[i] = dist(rng);
+        w_hr_.data()[i] = dist(rng);
+        w_hz_.data()[i] = dist(rng);
+        w_hn_.data()[i] = dist(rng);
       }
     }
 
@@ -751,18 +759,214 @@ namespace dl {
       grad_x = w_in_.transpose().matmul(delta_n) + w_iz_.transpose().matmul(dz) + w_ir_.transpose().matmul(delta_r);
 
       grad_h_prev = grad_h * saved_z_
-                  + w_hn_.transpose().matmul(delta_n * saved_r_)
-                  + w_hz_.transpose().matmul(dz)
-                  + w_hr_.transpose().matmul(delta_r);
+                    + w_hn_.transpose().matmul(delta_n * saved_r_)
+                    + w_hz_.transpose().matmul(dz)
+                    + w_hr_.transpose().matmul(delta_r);
 
-      opt_w_ir_->step(w_ir_, grad_w_ir); opt_w_hr_->step(w_hr_, grad_w_hr); opt_b_r_->step(b_r_, grad_b_r);
-      opt_w_iz_->step(w_iz_, grad_w_iz); opt_w_hz_->step(w_hz_, grad_w_hz); opt_b_z_->step(b_z_, grad_b_z);
-      opt_w_in_->step(w_in_, grad_w_in); opt_w_hn_->step(w_hn_, grad_w_hn);
-      opt_b_in_->step(b_in_, grad_b_in); opt_b_hn_->step(b_hn_, grad_b_hn);
+      opt_w_ir_->step(w_ir_, grad_w_ir);
+      opt_w_hr_->step(w_hr_, grad_w_hr);
+      opt_b_r_->step(b_r_, grad_b_r);
+      opt_w_iz_->step(w_iz_, grad_w_iz);
+      opt_w_hz_->step(w_hz_, grad_w_hz);
+      opt_b_z_->step(b_z_, grad_b_z);
+      opt_w_in_->step(w_in_, grad_w_in);
+      opt_w_hn_->step(w_hn_, grad_w_hn);
+      opt_b_in_->step(b_in_, grad_b_in);
+      opt_b_hn_->step(b_hn_, grad_b_hn);
     }
 
     [[nodiscard]] size_t in_dim() const { return in_dim_; }
     [[nodiscard]] size_t hidden_dim() const { return hidden_dim_; }
   };
 
+  // ── PositionalEncoding ─────────────────────────────────────────────────────
+
+  template<typename T>
+    requires std::is_arithmetic_v<T>
+  class PositionalEncoding final {
+    size_t d_model_;
+
+  public:
+    explicit PositionalEncoding(size_t d_model)
+      : d_model_(d_model) {
+    }
+
+    Tensor<T> forward(const Tensor<T> &input) {
+      const size_t d_model = input.shape()[0];
+      const size_t seq_len = input.shape()[1];
+
+      Tensor<T> output = input.clone();
+      T *out_ptr = output.data();
+
+      for (size_t pos = 0; pos < seq_len; ++pos) {
+        for (size_t i = 0; i < d_model; ++i) {
+          const double div_term = std::pow(10000.0, static_cast<double>(2 * (i / 2)) / static_cast<double>(d_model));
+          const double val = (i % 2 == 0)
+                               ? std::sin(static_cast<double>(pos) / div_term)
+                               : std::cos(static_cast<double>(pos) / div_term);
+
+          out_ptr[i * seq_len + pos] += static_cast<T>(val);
+        }
+      }
+      return output;
+    }
+
+    Tensor<T> backward(const Tensor<T> &grad_output) {
+      return grad_output;
+    }
+  };
+
+  // SingleHeadAttention
+
+  template<typename T>
+    requires std::is_arithmetic_v<T>
+  class SingleHeadAttention final {
+    size_t d_model_;
+
+    Tensor<T> w_q_; // (d_model, d_model)
+    Tensor<T> w_k_; // (d_model, d_model)
+    Tensor<T> w_v_; // (d_model, d_model)
+    Tensor<T> w_o_; // (d_model, d_model)
+
+    Tensor<T> saved_q_in_{{1}}, saved_k_in_{{1}}, saved_v_in_{{1}};
+    Tensor<T> saved_q_{{1}}, saved_k_{{1}}, saved_v_{{1}};
+    Tensor<T> saved_attn_{{1}};
+    Tensor<T> saved_ctx_{{1}};
+    bool causal_mask_ = false;
+
+    std::unique_ptr<Optimizer<T> > opt_q_, opt_k_, opt_v_, opt_o_;
+
+  public:
+    SingleHeadAttention(size_t d_model, const Optimizer<T> &opt_proto, bool causal_mask = false)
+      : d_model_(d_model),
+        w_q_({d_model, d_model}), w_k_({d_model, d_model}),
+        w_v_({d_model, d_model}), w_o_({d_model, d_model}),
+        causal_mask_(causal_mask),
+        opt_q_(opt_proto.clone()), opt_k_(opt_proto.clone()),
+        opt_v_(opt_proto.clone()), opt_o_(opt_proto.clone()) {
+      std::mt19937 rng(std::random_device{}());
+      const T std_dev = std::sqrt(T{1} / static_cast<T>(d_model));
+      std::normal_distribution<T> dist(T{0}, std_dev);
+
+      for (size_t i = 0; i < w_q_.size(); ++i) {
+        w_q_.data()[i] = dist(rng);
+        w_k_.data()[i] = dist(rng);
+        w_v_.data()[i] = dist(rng);
+        w_o_.data()[i] = dist(rng);
+      }
+    }
+
+    Tensor<T> forward(const Tensor<T> &q_in, const Tensor<T> &k_in, const Tensor<T> &v_in) {
+      saved_q_in_ = q_in;
+      saved_k_in_ = k_in;
+      saved_v_in_ = v_in;
+
+      const size_t L_q = q_in.shape()[1];
+      const size_t L_k = k_in.shape()[1];
+
+      // Projections Q, K, V
+      saved_q_ = w_q_.matmul(q_in); // (d_model, L_q)
+      saved_k_ = w_k_.matmul(k_in); // (d_model, L_k)
+      saved_v_ = w_v_.matmul(v_in); // (d_model, L_k)
+
+      // Raw Attention Scores S = Q^T * K / sqrt(d_model) -> (L_q, L_k)
+      const T scale = T{1} / std::sqrt(static_cast<T>(d_model_));
+      Tensor<T> scores = saved_q_.transpose().matmul(saved_k_) * scale;
+
+      // Causal Mask (if enabled)
+      if (causal_mask_) {
+        T *s_ptr = scores.data();
+        for (size_t r = 0; r < L_q; ++r) {
+          for (size_t c = 0; c < L_k; ++c) {
+            if (c > r) s_ptr[r * L_k + c] = T{-10000};
+          }
+        }
+      }
+
+      // Row Softmax
+      saved_attn_ = Tensor<T>({L_q, L_k});
+      T *a_ptr = saved_attn_.data();
+      const T *s_ptr = scores.data();
+
+      for (size_t r = 0; r < L_q; ++r) {
+        T max_s = s_ptr[r * L_k];
+        for (size_t c = 1; c < L_k; ++c) max_s = std::max(max_s, s_ptr[r * L_k + c]);
+
+        T sum_exp = T{0};
+        for (size_t c = 0; c < L_k; ++c) {
+          T ev = std::exp(s_ptr[r * L_k + c] - max_s);
+          a_ptr[r * L_k + c] = ev;
+          sum_exp += ev;
+        }
+        for (size_t c = 0; c < L_k; ++c) a_ptr[r * L_k + c] /= sum_exp;
+      }
+
+      // Context O_ctx = V * A^T -> (d_model, L_q)
+      saved_ctx_ = saved_v_.matmul(saved_attn_.transpose());
+
+      // Output Projection Y = W_o * O_ctx -> (d_model, L_q)
+      return w_o_.matmul(saved_ctx_);
+    }
+
+    void backward(const Tensor<T> &grad_y, Tensor<T> &grad_q_in, Tensor<T> &grad_k_in, Tensor<T> &grad_v_in) {
+      const size_t L_q = saved_q_in_.shape()[1];
+      const size_t L_k = saved_k_in_.shape()[1];
+
+      // dL/dO_ctx = W_o^T * grad_y
+      Tensor<T> grad_ctx = w_o_.transpose().matmul(grad_y);
+      Tensor<T> grad_w_o = Tensor<T>::outer(grad_y.reshape({grad_y.size(), 1}),
+                                            saved_ctx_.reshape({saved_ctx_.size(), 1})).reshape(w_o_.shape());
+
+      // dL/dV = grad_ctx * A -> (d_model, L_k)
+      Tensor<T> grad_v = grad_ctx.matmul(saved_attn_);
+
+      // dL/dA = grad_ctx^T * V -> (L_q, L_k)
+      Tensor<T> grad_attn = grad_ctx.transpose().matmul(saved_v_);
+
+      // Softmax Derivative dL/dS -> (L_q, L_k)
+      Tensor<T> grad_scores({L_q, L_k});
+      const T *a_ptr = saved_attn_.data();
+      const T *ga_ptr = grad_attn.data();
+      T *gs_ptr = grad_scores.data();
+
+      const T scale = T{1} / std::sqrt(static_cast<T>(d_model_));
+
+      for (size_t r = 0; r < L_q; ++r) {
+        T dot = T{0};
+        for (size_t c = 0; c < L_k; ++c) {
+          const size_t idx = r * L_k + c;
+          dot += a_ptr[idx] * ga_ptr[idx];
+        }
+        for (size_t c = 0; c < L_k; ++c) {
+          const size_t idx = r * L_k + c;
+          if (causal_mask_ && c > r) {
+            gs_ptr[idx] = T{0};
+          } else {
+            gs_ptr[idx] = a_ptr[idx] * (ga_ptr[idx] - dot) * scale;
+          }
+        }
+      }
+
+      // dL/dQ = K * (dL/dS)^T -> (d_model, L_q)
+      Tensor<T> grad_q = saved_k_.matmul(grad_scores.transpose());
+
+      // dL/dK = Q * (dL/dS) -> (d_model, L_k)
+      Tensor<T> grad_k = saved_q_.matmul(grad_scores);
+
+      // Parameter Gradients
+      Tensor<T> grad_w_q = grad_q.matmul(saved_q_in_.transpose());
+      Tensor<T> grad_w_k = grad_k.matmul(saved_k_in_.transpose());
+      Tensor<T> grad_w_v = grad_v.matmul(saved_v_in_.transpose());
+
+      // Input Gradients
+      grad_q_in = w_q_.transpose().matmul(grad_q);
+      grad_k_in = w_k_.transpose().matmul(grad_k);
+      grad_v_in = w_v_.transpose().matmul(grad_v);
+
+      opt_q_->step(w_q_, grad_w_q);
+      opt_k_->step(w_k_, grad_w_k);
+      opt_v_->step(w_v_, grad_w_v);
+      opt_o_->step(w_o_, grad_w_o);
+    }
+  };
 } // namespace dl
