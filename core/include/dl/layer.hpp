@@ -8,8 +8,10 @@ namespace dl {
   public:
     virtual ~Layer() = default;
 
-    virtual Tensor<T> forward(const Tensor<T> &input) = 0;
+    virtual Tensor<T> forward(const Tensor<T>&)  = 0;
+    virtual Tensor<T> backward(const Tensor<T>&) = 0;
 
-    virtual Tensor<T> backward(const Tensor<T> &grad_output, double learning_rate) = 0;
+    /** Toggle training vs inference mode.  Default: no-op (stateless layers). */
+    virtual void set_training(bool /*training*/) {}
   };
 }
