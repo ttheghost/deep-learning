@@ -15,6 +15,7 @@ if (DL_BUILD_MODELS)
     add_subdirectory(models/ann)
     add_subdirectory(models/cnn)
     add_subdirectory(models/rnn)
+    add_subdirectory(models/lstm)
 endif ()
 
 if (DL_BUILD_TESTS)
